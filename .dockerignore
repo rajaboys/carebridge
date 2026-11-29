@@ -1,0 +1,10 @@
+.git
+.venv
+node_modules
+dist
+**/__pycache__
+*.pyc
+backend/.env
+*.db
+*.sqlite
+*.sqlite3
