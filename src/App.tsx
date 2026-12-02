@@ -59,9 +59,21 @@ export default function App() {
     ]);
   }
 
-  function markConsultation(appointmentId: string, encounterStatus: string | null) {
+  function markConsultation(
+    appointmentId: string,
+    encounterId: string | null,
+    encounterStatus: string | null,
+  ) {
     setAppointments((current) => current.map((item) =>
-      item.id === appointmentId ? { ...item, encounter_status: encounterStatus } : item,
+      item.id === appointmentId
+        ? {
+          ...item,
+          encounter_checked: true,
+          encounter_found: true,
+          encounter_id: encounterId,
+          encounter_status: encounterStatus,
+        }
+        : item,
     ));
   }
 

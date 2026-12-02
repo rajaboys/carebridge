@@ -10,6 +10,7 @@ import type {
   PatientMedications,
   PatientWrite,
   Referral,
+  ReferralAppointmentsResponse,
   ReferralList,
   ResourceSearchResult,
   TaskHistoryResult,
@@ -80,6 +81,10 @@ export const referralService = {
     request<AppointmentResponse>(
       `/api/referrals/${encodeURIComponent(id)}/appointments`,
       json({ start, end, description }),
+    ),
+  getReferralAppointments: (id: string) =>
+    request<ReferralAppointmentsResponse>(
+      `/api/referrals/${encodeURIComponent(id)}/appointments`,
     ),
   completeConsultation: (
     id: string,

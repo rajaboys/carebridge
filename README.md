@@ -15,8 +15,8 @@ For production, route `/api` through the same-origin reverse proxy or configure 
 
 ## API coverage
 
-The UI integrates the available patient, referral, acknowledgement, triage (including rejection), information-received, appointment creation, consultation completion, Task history and audit APIs.
+The UI integrates the available patient, referral, acknowledgement, triage (including rejection), information-received, appointment retrieval and creation, consultation completion, Task history and audit APIs.
 
-The current backend does not expose a GET endpoint for appointments or a listing endpoint for completed Encounters. Accordingly, the appointment screen only shows appointments returned during the current browser session, and the dashboard marks consultation totals unavailable. Rejection is provided through the existing triage endpoint; no separate rejection route exists.
+`GET /api/referrals/{service_request_id}/appointments` retrieves FHIR Appointments linked through their `basedOn` reference and the matching Encounter status for each appointment. The global appointment overview still shows appointments created during the current browser session because there is no cross-referral appointment-list endpoint. The backend does not expose a global Encounter listing endpoint, so the dashboard marks consultation totals unavailable. Rejection is provided through the existing triage endpoint; no separate rejection route exists.
 
 Patient management uses `GET/POST /api/patients`, `GET/PUT /api/patients/{patient_id}`, and the patient `vitals`, `conditions`, and `medications` read routes. The backend performs FHIR Patient search/create/update and Observation, Condition, MedicationRequest, and MedicationStatement searches. Update retrieves the current Patient first and preserves fields outside the edited demographics.

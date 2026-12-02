@@ -17,6 +17,7 @@ from app.services.fhir_service import (
     ReferralStateError,
     record_information_received,
     create_referral_appointment,
+    get_referral_appointments,
     reconcile_referral_appointment,
     complete_referral_consultation,
 )
@@ -363,6 +364,25 @@ async def schedule_referral_appointment(
             detail="Unable to communicate with FHIR server",
         )
 
+
+@router.get("/{service_request_id}/appointments")
+async def list_referral_appointments(service_request_id: str):
+    try:
+        return await get_referral_appointments(service_request_id)
+    except ReferralStateError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"FHIR server returned HTTP {exc.response.status_code}",
+        )
+    except (httpx.RequestError, RuntimeError):
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to retrieve appointments from FHIR server",
+        )
+
+
 # --------------------------------------------------
 # Retrieve Task history
 # --------------------------------------------------
@@ -447,6 +467,11 @@ async def complete_consultation(
     except ReferralStateError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 412:
+            raise HTTPException(
+                status_code=409,
+                detail="FHIR conditional Encounter creation was ambiguous",
+            )
         raise HTTPException(
             status_code=502,
             detail=f"FHIR server returned HTTP {exc.response.status_code}",

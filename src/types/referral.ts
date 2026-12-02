@@ -145,12 +145,26 @@ export interface AppointmentResponse {
   audit_event?: AuditEvent;
 }
 
+export interface ReferralAppointmentsResponse {
+  service_request_id: string;
+  total: number;
+  appointments: AppointmentWithEncounter[];
+}
+
+export interface AppointmentWithEncounter extends ScheduledAppointment {
+  encounter_checked: true;
+  encounter_found: boolean;
+  encounter_id: string | null;
+  encounter_status: string | null;
+}
+
 export interface ConsultationResponse {
   message: string;
   service_request_id: string;
   appointment_id: string;
   encounter_id: string | null;
   encounter_status: string | null;
+  encounter_found: boolean;
   patient_reference: string;
   consultation_summary: string;
 }
@@ -161,6 +175,9 @@ export interface AuditFeedItem extends AuditEvent {
 
 export interface SessionAppointment extends ScheduledAppointment {
   service_request_id: string;
+  encounter_checked?: boolean;
+  encounter_found?: boolean;
+  encounter_id?: string | null;
   encounter_status?: string | null;
 }
 

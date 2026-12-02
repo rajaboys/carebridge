@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 from datetime import datetime, timezone
-from urllib.parse import quote
+from urllib.parse import quote, urljoin, urlsplit
 from uuid import uuid4
 from app.services.audit_service import record_workflow_event
 
@@ -1004,6 +1004,341 @@ async def create_referral_appointment(
         }
 
 
+def _reference_matches(
+    reference: str | None,
+    expected_reference: str,
+    base_url: str,
+) -> bool:
+    if not isinstance(reference, str):
+        return False
+
+    reference = reference.split("/_history/", 1)[0].rstrip("/")
+    expected_reference = expected_reference.split("/_history/", 1)[0].rstrip("/")
+    base = urlsplit(base_url)
+    parsed_reference = urlsplit(reference)
+    parsed_expected = urlsplit(expected_reference)
+
+    for parsed in (parsed_reference, parsed_expected):
+        if parsed.scheme or parsed.netloc:
+            if (parsed.scheme, parsed.netloc) != (base.scheme, base.netloc):
+                return False
+
+    reference_path = parsed_reference.path if parsed_reference.scheme else reference
+    expected_path = parsed_expected.path if parsed_expected.scheme else expected_reference
+    return (
+        reference_path.strip("/").split("/")[-2:]
+        == expected_path.strip("/").split("/")[-2:]
+    )
+
+
+def _has_matching_reference(
+    references: object,
+    expected_reference: str,
+    base_url: str,
+) -> bool:
+    return isinstance(references, list) and any(
+        isinstance(item, dict)
+        and _reference_matches(item.get("reference"), expected_reference, base_url)
+        for item in references
+    )
+
+
+def _patient_reference_from_appointment(
+    appointment: dict,
+    base_url: str,
+) -> str | None:
+    participants = appointment.get("participant", [])
+    if not isinstance(participants, list):
+        return None
+
+    for participant in participants:
+        if not isinstance(participant, dict):
+            continue
+        actor = participant.get("actor")
+        if not isinstance(actor, dict):
+            continue
+        reference = actor.get("reference")
+        if not isinstance(reference, str):
+            continue
+
+        parsed_reference = urlsplit(reference)
+        path = parsed_reference.path if parsed_reference.scheme else reference
+        path = path.split("/_history/", 1)[0].rstrip("/")
+        components = path.strip("/").split("/")
+        if len(components) < 2 or components[-2] != "Patient":
+            continue
+
+        patient_reference = f"Patient/{components[-1]}"
+        if _reference_matches(reference, patient_reference, base_url):
+            return patient_reference
+
+    return None
+
+
+def _encounter_matches_appointment(
+    encounter: dict,
+    service_request_id: str,
+    appointment_id: str,
+    patient_reference: str,
+    base_url: str,
+) -> bool:
+    subject = encounter.get("subject", {})
+    return (
+        encounter.get("resourceType") == "Encounter"
+        and _has_matching_reference(
+            encounter.get("appointment"),
+            f"Appointment/{appointment_id}",
+            base_url,
+        )
+        and _has_matching_reference(
+            encounter.get("basedOn"),
+            f"ServiceRequest/{service_request_id}",
+            base_url,
+        )
+        and isinstance(subject, dict)
+        and _reference_matches(
+            subject.get("reference"),
+            patient_reference,
+            base_url,
+        )
+    )
+
+
+async def _get_fhir_search_entries(
+    client,
+    url: str,
+    params: dict,
+    headers: dict,
+    resource_type: str,
+) -> list:
+    entries = []
+    next_url = url
+    next_params = params
+    base_origin = urlsplit(url)
+    visited_urls = set()
+
+    while True:
+        page_url = urljoin(url, next_url)
+        parsed_page_url = urlsplit(page_url)
+        if (
+            parsed_page_url.scheme.lower(),
+            parsed_page_url.netloc.lower(),
+        ) != (base_origin.scheme.lower(), base_origin.netloc.lower()):
+            raise RuntimeError(
+                f"FHIR {resource_type} pagination link points to another server"
+            )
+
+        try:
+            request_url = str(
+                httpx.Request(
+                    "GET",
+                    page_url,
+                    params=next_params,
+                ).url
+            )
+        except (httpx.InvalidURL, ValueError) as exc:
+            raise RuntimeError(
+                f"FHIR {resource_type} search returned an invalid pagination URL"
+            ) from exc
+
+        if request_url in visited_urls:
+            raise RuntimeError(
+                f"FHIR {resource_type} search pagination loop detected"
+            )
+
+        response = await client.get(
+            page_url,
+            params=next_params,
+            headers=headers,
+        )
+        response.raise_for_status()
+        response_url = str(response.url)
+        visited_urls.add(request_url)
+        visited_urls.add(response_url)
+
+        bundle = response.json()
+        if not isinstance(bundle, dict) or bundle.get("resourceType") != "Bundle":
+            raise RuntimeError(
+                f"FHIR {resource_type} search did not return a Bundle"
+            )
+
+        page_entries = bundle.get("entry", [])
+        if not isinstance(page_entries, list):
+            raise RuntimeError(
+                f"FHIR {resource_type} search returned invalid entries"
+            )
+        entries.extend(page_entries)
+
+        links = bundle.get("link", [])
+        if not isinstance(links, list) or any(
+            not isinstance(link, dict) for link in links
+        ):
+            raise RuntimeError(
+                f"FHIR {resource_type} search returned invalid pagination links"
+            )
+
+        next_links = [
+            link for link in links if link.get("relation") == "next"
+        ]
+        if not next_links:
+            return entries
+        if len(next_links) > 1:
+            raise RuntimeError(
+                f"FHIR {resource_type} search returned multiple next links"
+            )
+
+        next_link = next_links[0].get("url")
+        if not isinstance(next_link, str) or not next_link:
+            raise RuntimeError(
+                f"FHIR {resource_type} search returned an invalid next link"
+            )
+
+        next_url = urljoin(response_url, next_link)
+        parsed_next_url = urlsplit(next_url)
+        if (
+            parsed_next_url.scheme.lower(),
+            parsed_next_url.netloc.lower(),
+        ) != (base_origin.scheme.lower(), base_origin.netloc.lower()):
+            raise RuntimeError(
+                f"FHIR {resource_type} pagination link points to another server"
+            )
+
+        try:
+            next_url = str(httpx.URL(next_url))
+        except httpx.InvalidURL as exc:
+            raise RuntimeError(
+                f"FHIR {resource_type} search returned an invalid pagination URL"
+            ) from exc
+        if next_url in visited_urls:
+            raise RuntimeError(
+                f"FHIR {resource_type} search pagination loop detected"
+            )
+        next_params = None
+
+
+async def _find_encounter_for_appointment(
+    client,
+    base_url: str,
+    headers: dict,
+    service_request_id: str,
+    appointment_id: str,
+    patient_reference: str,
+):
+    entries = await _get_fhir_search_entries(
+        client,
+        f"{base_url}/Encounter",
+        {
+            "appointment": f"Appointment/{appointment_id}",
+            "_count": 100,
+        },
+        headers,
+        "Encounter",
+    )
+
+    matches = [
+        resource
+        for entry in entries
+        if isinstance(entry, dict)
+        and isinstance((resource := entry.get("resource")), dict)
+        and _encounter_matches_appointment(
+            resource,
+            service_request_id,
+            appointment_id,
+            patient_reference,
+            base_url,
+        )
+    ]
+    if len(matches) > 1:
+        raise ReferralStateError(
+            "Multiple valid Encounters match this appointment"
+        )
+    return matches[0] if matches else None
+
+
+async def get_referral_appointments(service_request_id: str):
+    base_url, headers = get_fhir_config()
+    referral_reference = f"ServiceRequest/{service_request_id}"
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        entries = await _get_fhir_search_entries(
+            client,
+            f"{base_url}/Appointment",
+            {
+                "based-on": referral_reference,
+                "_count": 100,
+            },
+            headers,
+            "Appointment",
+        )
+
+        appointments = []
+        seen_appointment_ids = set()
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            appointment = entry.get("resource", {})
+            if not isinstance(appointment, dict):
+                continue
+            if appointment.get("resourceType") != "Appointment":
+                continue
+            if not _has_matching_reference(
+                appointment.get("basedOn"),
+                referral_reference,
+                base_url,
+            ):
+                continue
+
+            appointment_id = appointment.get("id")
+            patient_reference = _patient_reference_from_appointment(
+                appointment,
+                base_url,
+            )
+
+            if (
+                not isinstance(appointment_id, str)
+                or not appointment_id
+                or not patient_reference
+            ):
+                raise RuntimeError(
+                    "FHIR Appointment lacks an ID or Patient reference required "
+                    "to verify its Encounter"
+                )
+
+            if appointment_id in seen_appointment_ids:
+                continue
+            seen_appointment_ids.add(appointment_id)
+
+            encounter = await _find_encounter_for_appointment(
+                client,
+                base_url,
+                headers,
+                service_request_id,
+                appointment_id,
+                patient_reference,
+            )
+            appointments.append(
+                {
+                    "id": appointment_id,
+                    "status": appointment.get("status"),
+                    "start": appointment.get("start"),
+                    "end": appointment.get("end"),
+                    "description": appointment.get("description"),
+                    "based_on": service_request_id,
+                    "patient_reference": patient_reference,
+                    "encounter_checked": True,
+                    "encounter_found": encounter is not None,
+                    "encounter_id": encounter.get("id") if encounter else None,
+                    "encounter_status": encounter.get("status") if encounter else None,
+                }
+            )
+
+    return {
+        "service_request_id": service_request_id,
+        "total": len(appointments),
+        "appointments": appointments,
+    }
+
+
 # --------------------------------------------------
 # Reconcile an existing appointment with its referral Task
 # --------------------------------------------------
@@ -1164,34 +1499,60 @@ async def complete_referral_consultation(
         appointment_response.raise_for_status()
         appointment = appointment_response.json()
 
+        if (
+            not isinstance(appointment, dict)
+            or appointment.get("resourceType") != "Appointment"
+            or appointment.get("id") != appointment_id
+        ):
+            raise ReferralStateError(
+                "FHIR resource is not the requested Appointment"
+            )
+
         expected_reference = f"ServiceRequest/{service_request_id}"
 
-        based_on = appointment.get("basedOn", [])
-        if not any(
-            item.get("reference") == expected_reference
-            for item in based_on
+        if not _has_matching_reference(
+            appointment.get("basedOn"),
+            expected_reference,
+            base_url,
         ):
             raise ReferralStateError(
                 "Appointment is not linked to this referral"
             )
 
-        if appointment.get("status") != "booked":
-            raise ReferralStateError(
-                "Only booked appointments can be completed"
-            )
-
         # Identify the patient from the appointment.
-        patient_reference = None
-
-        for participant in appointment.get("participant", []):
-            reference = participant.get("actor", {}).get("reference", "")
-            if reference.startswith("Patient/"):
-                patient_reference = reference
-                break
+        patient_reference = _patient_reference_from_appointment(
+            appointment,
+            base_url,
+        )
 
         if not patient_reference:
             raise ReferralStateError(
                 "No Patient reference found in appointment"
+            )
+
+        existing_encounter = await _find_encounter_for_appointment(
+            client,
+            base_url,
+            headers,
+            service_request_id,
+            appointment_id,
+            patient_reference,
+        )
+        if existing_encounter:
+            return {
+                "message": "Consultation Encounter already exists",
+                "service_request_id": service_request_id,
+                "appointment_id": appointment_id,
+                "encounter_id": existing_encounter.get("id"),
+                "encounter_status": existing_encounter.get("status"),
+                "encounter_found": True,
+                "patient_reference": patient_reference,
+                "consultation_summary": summary,
+            }
+
+        if appointment.get("status") != "booked":
+            raise ReferralStateError(
+                "Only booked appointments can be completed"
             )
 
         # Find the accepted referral workflow task.
@@ -1254,18 +1615,62 @@ async def complete_referral_consultation(
 
         encounter_response = await client.post(
             f"{base_url}/Encounter",
-            headers=headers,
+            headers={
+                **headers,
+                "If-None-Exist": (
+                    f"appointment=Appointment/{appointment_id}"
+                ),
+            },
             json=encounter,
         )
         encounter_response.raise_for_status()
-        created_encounter = encounter_response.json()
+        try:
+            returned_encounter = encounter_response.json()
+        except ValueError:
+            returned_encounter = None
+
+        if (
+            isinstance(returned_encounter, dict)
+            and returned_encounter.get("resourceType") == "Encounter"
+        ):
+            if not _encounter_matches_appointment(
+                returned_encounter,
+                service_request_id,
+                appointment_id,
+                patient_reference,
+                base_url,
+            ):
+                raise ReferralStateError(
+                    "FHIR returned an Encounter with mismatched references"
+                )
+            created_encounter = returned_encounter
+        else:
+            # A conditional create can return the concurrently-created resource
+            # without a representation; look it up before reporting success.
+            created_encounter = await _find_encounter_for_appointment(
+                client,
+                base_url,
+                headers,
+                service_request_id,
+                appointment_id,
+                patient_reference,
+            )
+            if created_encounter is None:
+                raise RuntimeError(
+                    "FHIR did not return or reveal the created Encounter"
+                )
 
         return {
-            "message": "Consultation completed successfully",
+            "message": (
+                "Consultation Encounter already exists"
+                if encounter_response.status_code == 200
+                else "Consultation completed successfully"
+            ),
             "service_request_id": service_request_id,
             "appointment_id": appointment_id,
             "encounter_id": created_encounter.get("id"),
             "encounter_status": created_encounter.get("status"),
+            "encounter_found": True,
             "patient_reference": patient_reference,
             "consultation_summary": summary,
         }

@@ -17,7 +17,11 @@ interface ReferralDetailsProps {
   sessionAppointments: SessionAppointment[];
   onBack: () => void;
   onAppointmentCreated: (appointment: SessionAppointment) => void;
-  onConsultationCompleted: (appointmentId: string, status: string | null) => void;
+  onConsultationCompleted: (
+    appointmentId: string,
+    encounterId: string | null,
+    status: string | null,
+  ) => void;
   onUpdated: () => Promise<void>;
 }
 
@@ -33,6 +37,8 @@ export function ReferralDetails({
   const [referral, setReferral] = useState<Referral | null>(null);
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [history, setHistory] = useState<TaskHistoryResult | null>(null);
+  const [linkedAppointments, setLinkedAppointments] = useState<SessionAppointment[]>([]);
+  const [appointmentError, setAppointmentError] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -59,6 +65,7 @@ export function ReferralDetails({
         detail.tasks[0]?.id
           ? referralService.getTaskHistory(detail.tasks[0].id)
           : Promise.resolve(null),
+        referralService.getReferralAppointments(referralId),
       ]);
       if (results[0].status === "fulfilled") setEvents(results[0].value.events);
       else setActionError(`Audit history unavailable: ${results[0].reason instanceof Error ? results[0].reason.message : "API request failed"}`);
@@ -69,6 +76,19 @@ export function ReferralDetails({
           ? results[1].reason.message
           : "API request failed";
         setActionError((current) => `${current ? `${current} ` : ""}Task history unavailable: ${historyError}`);
+      }
+      if (results[2].status === "fulfilled") {
+        setLinkedAppointments(results[2].value.appointments.map((appointment) => ({
+          ...appointment,
+          service_request_id: referralId,
+        })));
+        setAppointmentError("");
+      } else {
+        setAppointmentError(
+          results[2].reason instanceof Error
+            ? results[2].reason.message
+            : "API request failed",
+        );
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to load referral details.");
@@ -81,13 +101,19 @@ export function ReferralDetails({
     setReferral(null);
     setEvents([]);
     setHistory(null);
+    setLinkedAppointments([]);
+    setAppointmentError("");
     setActionError("");
     void load();
   }, [referralId]);
 
   const task = referral?.tasks[0];
   const workflow = task?.business_status ?? "";
-  const appointments = sessionAppointments.filter((item) => item.service_request_id === referralId);
+  const appointments = mergeReferralAppointments(
+    linkedAppointments,
+    sessionAppointments,
+    referralId,
+  );
   const patient = patients.find(
     (item) => referral?.patient_reference === `Patient/${item.id}`,
   );
@@ -175,7 +201,26 @@ export function ReferralDetails({
         end,
         consultationSummary.trim(),
       );
-      onConsultationCompleted(appointment.id, response.encounter_status);
+      setLinkedAppointments((current) => {
+        const completedAppointment = {
+          ...appointment,
+          encounter_checked: true,
+          encounter_found: true,
+          encounter_id: response.encounter_id,
+          encounter_status: response.encounter_status,
+        };
+        const exists = current.some((item) => item.id === appointment.id);
+        return exists
+          ? current.map((item) => item.id === appointment.id
+            ? completedAppointment
+            : item)
+          : [completedAppointment, ...current];
+      });
+      onConsultationCompleted(
+        appointment.id,
+        response.encounter_id,
+        response.encounter_status,
+      );
       setFeedback(`Consultation recorded. Encounter status: ${response.encounter_status ?? "Unavailable"}.`);
       setConsultationSummary("");
     } catch (cause) {
@@ -265,24 +310,53 @@ export function ReferralDetails({
           </section>
 
           <section className="panel appointment-detail-panel">
-            <div className="panel-heading"><div><h2>Linked appointments</h2><p>Appointments returned when scheduled during this session</p></div></div>
-            {appointments.length === 0 ? (
-              <div className="empty-inline">Appointment retrieval is not available in the backend API. Schedule an appointment above to view its returned details here.</div>
-            ) : appointments.map((appointment) => (
-              <div className="appointment-card" key={appointment.id ?? `${appointment.start}-${appointment.end}`}>
-                <div className="appointment-icon" aria-hidden="true">▦</div>
-                <div className="appointment-main"><strong>{appointment.description || "Referral appointment"}</strong><span>{formatDateTime(appointment.start)} – {formatDateTime(appointment.end)}</span><small className="monospace">Appointment/{appointment.id ?? "Unavailable"}</small></div>
-                <StatusBadge value={appointment.encounter_status ? `Encounter ${appointment.encounter_status}` : appointment.status} />
-                {!appointment.encounter_status && appointment.id && (
-                  <form className="completion-form" onSubmit={(event) => void complete(event, appointment)}>
-                    <label className="field"><span>Consultation start</span><input required type="datetime-local" value={consultationStart || toLocalInput(appointment.start)} onChange={(event) => setConsultationStart(event.target.value)} /></label>
-                    <label className="field"><span>Consultation end</span><input required type="datetime-local" value={consultationEnd || toLocalInput(appointment.end)} onChange={(event) => setConsultationEnd(event.target.value)} /></label>
-                    <label className="field"><span>Consultation summary</span><textarea required minLength={3} maxLength={1000} rows={2} value={consultationSummary} onChange={(event) => setConsultationSummary(event.target.value)} /></label>
-                    <button className="button button-primary" disabled={busy}>{busy ? "Saving…" : "Complete consultation"}</button>
-                  </form>
-                )}
+            <div className="panel-heading"><div><h2>Linked appointments</h2><p>Appointments linked to this referral in FHIR</p></div></div>
+            {appointmentError && (
+              <div className="inline-error" role="alert">
+                Appointment and consultation status could not be loaded: {appointmentError}
+                {" "}Completion is disabled until status can be verified.
               </div>
-            ))}
+            )}
+            {appointments.length === 0 ? (
+              <div className="empty-inline">
+                {appointmentError
+                  ? "Linked appointments and consultation status are unavailable."
+                  : "No appointments are linked to this referral."}
+              </div>
+            ) : appointments.map((appointment) => {
+              const hasEncounter = Boolean(
+                appointment.encounter_found
+                || appointment.encounter_id
+                || appointment.encounter_status,
+              );
+              return (
+                <div className="appointment-card" key={appointment.id ?? `${appointment.start}-${appointment.end}`}>
+                  <div className="appointment-icon" aria-hidden="true">▦</div>
+                  <div className="appointment-main"><strong>{appointment.description || "Referral appointment"}</strong><span>{formatDateTime(appointment.start)} – {formatDateTime(appointment.end)}</span><small className="monospace">Appointment/{appointment.id ?? "Unavailable"}</small>{appointment.patient_reference && <small className="monospace">{appointment.patient_reference}</small>}</div>
+                  <StatusBadge value={
+                    !appointment.encounter_checked
+                      ? "Consultation status unavailable"
+                      : hasEncounter
+                        ? `Encounter ${appointment.encounter_status ?? "status unavailable"}`
+                        : appointment.status
+                  } />
+                  {!appointment.encounter_checked && (
+                    <p className="inline-error" role="alert">
+                      Consultation status could not be verified. Completion is unavailable.
+                    </p>
+                  )}
+                  {!loading && !appointmentError && appointment.encounter_checked
+                    && !hasEncounter && appointment.id && (
+                      <form className="completion-form" onSubmit={(event) => void complete(event, appointment)}>
+                        <label className="field"><span>Consultation start</span><input required type="datetime-local" value={consultationStart || toLocalInput(appointment.start)} onChange={(event) => setConsultationStart(event.target.value)} /></label>
+                        <label className="field"><span>Consultation end</span><input required type="datetime-local" value={consultationEnd || toLocalInput(appointment.end)} onChange={(event) => setConsultationEnd(event.target.value)} /></label>
+                        <label className="field"><span>Consultation summary</span><textarea required minLength={3} maxLength={1000} rows={2} value={consultationSummary} onChange={(event) => setConsultationSummary(event.target.value)} /></label>
+                        <button className="button button-primary" disabled={busy}>{busy ? "Saving…" : "Complete consultation"}</button>
+                      </form>
+                    )}
+                </div>
+              );
+            })}
           </section>
 
           <AuditSection events={events} />
@@ -291,6 +365,41 @@ export function ReferralDetails({
       ) : null}
     </>
   );
+}
+
+function mergeReferralAppointments(
+  loadedAppointments: SessionAppointment[],
+  sessionAppointments: SessionAppointment[],
+  referralId: string,
+) {
+  const appointments = new Map<string, SessionAppointment>();
+  const keyOf = (appointment: SessionAppointment) => appointment.id
+    ?? `${appointment.start ?? ""}|${appointment.end ?? ""}|${appointment.description ?? ""}`;
+
+  for (const appointment of loadedAppointments) {
+    if (appointment.service_request_id === referralId) {
+      appointments.set(keyOf(appointment), appointment);
+    }
+  }
+
+  for (const appointment of sessionAppointments) {
+    if (appointment.service_request_id !== referralId) continue;
+
+    const key = keyOf(appointment);
+    const loadedAppointment = appointments.get(key);
+    appointments.set(
+      key,
+      loadedAppointment
+        ? {
+          ...loadedAppointment,
+          ...appointment,
+          encounter_checked: loadedAppointment.encounter_checked,
+        }
+        : { ...appointment, encounter_checked: false },
+    );
+  }
+
+  return [...appointments.values()];
 }
 
 function AuditSection({ events }: { events: AuditEvent[] }) {
