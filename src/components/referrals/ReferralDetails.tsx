@@ -2,15 +2,18 @@ import { useEffect, useState, type FormEvent } from "react";
 import { referralService } from "../../services/referralService";
 import type {
   AuditEvent,
+  Patient,
   Referral,
   SessionAppointment,
   TaskHistoryResult,
 } from "../../types/referral";
 import { StatusBadge } from "../common/StatusBadge";
 import { formatDate } from "../dashboard/Dashboard";
+import { patientName } from "../patients/patientUtils";
 
 interface ReferralDetailsProps {
   referralId: string;
+  patients: Patient[];
   sessionAppointments: SessionAppointment[];
   onBack: () => void;
   onAppointmentCreated: (appointment: SessionAppointment) => void;
@@ -20,6 +23,7 @@ interface ReferralDetailsProps {
 
 export function ReferralDetails({
   referralId,
+  patients,
   sessionAppointments,
   onBack,
   onAppointmentCreated,
@@ -84,6 +88,13 @@ export function ReferralDetails({
   const task = referral?.tasks[0];
   const workflow = task?.business_status ?? "";
   const appointments = sessionAppointments.filter((item) => item.service_request_id === referralId);
+  const patient = patients.find(
+    (item) => referral?.patient_reference === `Patient/${item.id}`,
+  );
+  const resolvedPatientName = patient ? patientName(patient) : "";
+  const hasPatientName = Boolean(
+    resolvedPatientName && resolvedPatientName !== "Name not recorded",
+  );
 
   async function perform(action: () => Promise<unknown>, success: string) {
     setBusy(true);
@@ -192,7 +203,15 @@ export function ReferralDetails({
             <article className="panel detail-summary">
               <div className="panel-heading"><div><h2>Referral summary</h2><p>Current clinical and operational state</p></div></div>
               <dl className="detail-fields">
-                <div><dt>Patient reference</dt><dd className="monospace">{referral.patient_reference ?? "Unavailable"}</dd></div>
+                <div>
+                  <dt>Patient</dt>
+                  <dd>
+                    {hasPatientName ? resolvedPatientName : referral.patient_reference ?? "Unavailable"}
+                    {hasPatientName && patient && (
+                      <small className="id-subtext">Patient/{patient.id}</small>
+                    )}
+                  </dd>
+                </div>
                 <div><dt>Referral reason</dt><dd>{referral.reason || "Not provided"}</dd></div>
                 <div><dt>Created</dt><dd>{formatDate(referral.authored_on)}</dd></div>
                 <div><dt>ServiceRequest status</dt><dd><StatusBadge value={referral.status} /></dd></div>

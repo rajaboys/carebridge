@@ -115,6 +115,7 @@ export default function App() {
         <ReferralDetails
           key={selectedReferralId}
           referralId={selectedReferralId}
+          patients={patients}
           sessionAppointments={appointments}
           onBack={() => setScreen(returnScreen)}
           onAppointmentCreated={addAppointment}
