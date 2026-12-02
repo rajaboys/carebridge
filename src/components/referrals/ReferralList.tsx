@@ -3,6 +3,7 @@ import type { Patient, Referral } from "../../types/referral";
 import { formatDate } from "../dashboard/Dashboard";
 import { StatusBadge } from "../common/StatusBadge";
 import { ReferralForm } from "./ReferralForm";
+import { patientName } from "../patients/patientUtils";
 
 interface ReferralListProps {
   referrals: Referral[];
@@ -17,11 +18,17 @@ export function ReferralList({ referrals, patients, loading, onRefresh, onSelect
   const [statusFilter, setStatusFilter] = useState("all");
   const [showForm, setShowForm] = useState(false);
   const statuses = Array.from(new Set(referrals.map((item) => item.tasks[0]?.business_status).filter((value): value is string => Boolean(value))));
+  const patientsByReference = useMemo(
+    () => new Map(patients.map((patient) => [`Patient/${patient.id}`, patient])),
+    [patients],
+  );
   const filtered = useMemo(() => referrals.filter((referral) => {
-    const searchText = `${referral.patient_reference ?? ""} ${referral.reason ?? ""} ${referral.id}`.toLowerCase();
+    const patient = patientsByReference.get(referral.patient_reference ?? "");
+    const name = patient ? patientName(patient) : "";
+    const searchText = `${name} ${referral.patient_reference ?? ""} ${referral.reason ?? ""} ${referral.id}`.toLowerCase();
     const status = referral.tasks[0]?.business_status ?? "";
     return searchText.includes(search.toLowerCase()) && (statusFilter === "all" || status === statusFilter);
-  }), [referrals, search, statusFilter]);
+  }), [referrals, patientsByReference, search, statusFilter]);
 
   async function created() {
     setShowForm(false);
@@ -39,7 +46,7 @@ export function ReferralList({ referrals, patients, loading, onRefresh, onSelect
         <div className="list-toolbar">
           <div className="search-field">
             <span aria-hidden="true">⌕</span>
-            <input aria-label="Search referrals" type="search" placeholder="Search patient reference, reason or ID" value={search} onChange={(event) => setSearch(event.target.value)} />
+            <input aria-label="Search referrals" type="search" placeholder="Search patient, reference, reason or ID" value={search} onChange={(event) => setSearch(event.target.value)} />
           </div>
           <label className="filter-field">
             <span className="sr-only">Filter by operational status</span>
@@ -55,11 +62,13 @@ export function ReferralList({ referrals, patients, loading, onRefresh, onSelect
         ) : (
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Patient reference</th><th>Referral reason</th><th>Created</th><th>Clinical status</th><th>Operational workflow</th><th>Actions</th></tr></thead>
+              <thead><tr><th>Patient</th><th>Referral reason</th><th>Created</th><th>Clinical status</th><th>Operational workflow</th><th>Actions</th></tr></thead>
               <tbody>
                 {filtered.map((referral) => (
                   <tr key={referral.id}>
-                    <td className="reference-cell">{referral.patient_reference ?? "Unavailable"}<small className="id-subtext">{referral.id}</small></td>
+                    <td className="reference-cell">
+                      {renderPatient(referral, patientsByReference)}
+                    </td>
                     <td className="reason-cell">{referral.reason || "Not provided"}</td>
                     <td>{formatDate(referral.authored_on)}</td>
                     <td><StatusBadge value={referral.status} /></td>
@@ -72,6 +81,21 @@ export function ReferralList({ referrals, patients, loading, onRefresh, onSelect
           </div>
         )}
       </section>
+    </>
+  );
+}
+
+function renderPatient(referral: Referral, patientsByReference: Map<string, Patient>) {
+  const patient = patientsByReference.get(referral.patient_reference ?? "");
+  const name = patient ? patientName(patient) : "";
+  const hasName = Boolean(name && name !== "Name not recorded");
+
+  return (
+    <>
+      {hasName ? name : referral.patient_reference ?? "Unavailable"}
+      <small className="id-subtext">
+        {hasName && patient ? `Patient/${patient.id}` : referral.id}
+      </small>
     </>
   );
 }

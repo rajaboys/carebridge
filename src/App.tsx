@@ -78,6 +78,7 @@ export default function App() {
       {screen === "overview" && (
         <Dashboard
           referrals={referrals}
+          patients={patients}
           loading={loading}
           onOpenReferrals={() => setScreen("referrals")}
           onSelectReferral={(id) => openReferral(id, "overview")}

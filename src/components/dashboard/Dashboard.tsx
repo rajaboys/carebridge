@@ -1,8 +1,10 @@
-import type { Referral } from "../../types/referral";
+import type { Patient, Referral } from "../../types/referral";
 import { StatusBadge } from "../common/StatusBadge";
+import { patientName } from "../patients/patientUtils";
 
 interface DashboardProps {
   referrals: Referral[];
+  patients: Patient[];
   loading: boolean;
   onOpenReferrals: () => void;
   onSelectReferral: (id: string) => void;
@@ -16,6 +18,7 @@ function metricValue(referrals: Referral[], matcher: (status: string | null) => 
 
 export function Dashboard({
   referrals,
+  patients,
   loading,
   onOpenReferrals,
   onSelectReferral,
@@ -32,6 +35,9 @@ export function Dashboard({
   const recent = [...referrals]
     .sort((a, b) => (b.authored_on ?? "").localeCompare(a.authored_on ?? ""))
     .slice(0, 5);
+  const patientsByReference = new Map(
+    patients.map((patient) => [`Patient/${patient.id}`, patient]),
+  );
 
   return (
     <>
@@ -79,12 +85,14 @@ export function Dashboard({
           <div className="table-wrap">
             <table>
               <thead>
-                <tr><th>Patient reference</th><th>Referral reason</th><th>Created</th><th>Workflow status</th><th /></tr>
+                <tr><th>Patient</th><th>Referral reason</th><th>Created</th><th>Workflow status</th><th /></tr>
               </thead>
               <tbody>
                 {recent.map((referral) => (
                   <tr key={referral.id}>
-                    <td className="reference-cell">{referral.patient_reference ?? "Unavailable"}</td>
+                    <td className="reference-cell">
+                      {renderPatient(referral, patientsByReference)}
+                    </td>
                     <td className="reason-cell">{referral.reason || "Not provided"}</td>
                     <td>{formatDate(referral.authored_on)}</td>
                     <td><StatusBadge value={taskStatus(referral)} /></td>
@@ -96,6 +104,21 @@ export function Dashboard({
           </div>
         )}
       </section>
+    </>
+  );
+}
+
+function renderPatient(referral: Referral, patientsByReference: Map<string, Patient>) {
+  const patient = patientsByReference.get(referral.patient_reference ?? "");
+  const name = patient ? patientName(patient) : "";
+  const hasName = Boolean(name && name !== "Name not recorded");
+
+  return (
+    <>
+      {hasName ? name : referral.patient_reference ?? "Unavailable"}
+      {hasName && patient && (
+        <small className="id-subtext">Patient/{patient.id}</small>
+      )}
     </>
   );
 }
