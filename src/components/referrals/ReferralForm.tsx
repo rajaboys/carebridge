@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import type { Patient } from "../../types/referral";
 import { referralService } from "../../services/referralService";
+import { patientName } from "../patients/patientUtils";
 
 interface ReferralFormProps {
   patients: Patient[];
@@ -38,9 +39,14 @@ export function ReferralForm({ patients, onCreated, onCancel }: ReferralFormProp
         <span>Patient <b aria-hidden="true">*</b></span>
         <select required value={patientId} onChange={(event) => setPatientId(event.target.value)}>
           <option value="">Select a patient reference</option>
-          {patients.map((patient) => (
-            <option key={patient.id} value={patient.id}>Patient/{patient.id}</option>
-          ))}
+          {patients.map((patient) => {
+            const name = patientName(patient);
+            return (
+              <option key={patient.id} value={patient.id}>
+                {name === "Name not recorded" ? `Patient/${patient.id}` : name}
+              </option>
+            );
+          })}
         </select>
         {patients.length === 0 && <small>No patients were returned by the patient API.</small>}
       </label>
