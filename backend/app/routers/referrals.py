@@ -206,36 +206,7 @@ async def acknowledge_referral_endpoint(
     service_request_id: str,
 ):
     try:
-        result = await acknowledge_referral(
-            service_request_id
-        )
-
-        # Only record a new event when FHIR actually
-        # performed the acknowledgement.
-        if result.get("message") == (
-            "Referral acknowledged successfully"
-        ):
-            task_id = result.get("task", {}).get("id")
-
-            try:
-                record_workflow_event(
-                    service_request_id=service_request_id,
-                    task_id=task_id,
-                    event_type="REFERRAL_ACKNOWLEDGED",
-                    previous_status="requested",
-                    new_status="in-progress",
-                    actor="demo-user",
-                    reason="Referral acknowledged",
-                )
-
-            except sqlite3.Error:
-                result["audit_warning"] = (
-                    "Referral was acknowledged successfully "
-                    "in FHIR, but the audit event could not "
-                    "be recorded."
-                )
-
-        return result
+        return await acknowledge_referral(service_request_id)
 
     except ReferralStateError as exc:
         raise HTTPException(

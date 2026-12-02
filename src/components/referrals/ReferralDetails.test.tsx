@@ -12,6 +12,8 @@ const serviceMocks = vi.hoisted(() => ({
   getTaskHistory: vi.fn(),
   getReferralAppointments: vi.fn(),
   completeConsultation: vi.fn(),
+  triage: vi.fn(),
+  informationReceived: vi.fn(),
 }));
 
 vi.mock("../../services/referralService", () => ({
@@ -184,6 +186,68 @@ describe("ReferralDetails Encounter status", () => {
     expect(await screen.findByText("Encounter finished")).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: "Complete consultation" }),
+    ).toBeNull();
+  });
+});
+
+describe("ReferralDetails workflow actions", () => {
+  function loadReferral(businessStatus: string, taskStatus: string) {
+    serviceMocks.getReferral.mockResolvedValue({
+      id: "referral-1",
+      patient_reference: "Patient/patient-1",
+      reason: "Consultation",
+      status: "active",
+      priority: null,
+      authored_on: null,
+      tasks: [
+        {
+          id: "task-1",
+          status: taskStatus,
+          business_status: businessStatus,
+          owner: null,
+        },
+      ],
+    });
+    serviceMocks.getAudit.mockResolvedValue({ events: [] });
+    serviceMocks.getTaskHistory.mockResolvedValue(null);
+    serviceMocks.getReferralAppointments.mockResolvedValue({
+      service_request_id: "referral-1",
+      total: 0,
+      appointments: [],
+    });
+  }
+
+  it("shows triage actions for Information Received", async () => {
+    loadReferral("Information received", "in-progress");
+
+    renderReferralDetails();
+
+    expect(await screen.findByRole("button", { name: "Accept referral" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reject referral" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Request additional information" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Record information received" }),
+    ).toBeNull();
+    expect(
+      screen.queryByText("No workflow action is currently available for this Task state."),
+    ).toBeNull();
+  });
+
+  it("shows the receipt form only for Awaiting information", async () => {
+    loadReferral("Awaiting information", "on-hold");
+
+    renderReferralDetails();
+
+    expect(
+      await screen.findByRole("button", { name: "Record information received" }),
+    ).toBeTruthy();
+    expect(screen.getByLabelText("Information received")).toBeTruthy();
+    expect(screen.getByLabelText("Reason / context")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Accept referral" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Request additional information" }),
     ).toBeNull();
   });
 });

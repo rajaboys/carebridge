@@ -681,7 +681,11 @@ async def triage_referral(
                 item for item in tasks
                 if item.get("status") == "in-progress"
                 and item.get("businessStatus", {}).get("text")
-                == "Acknowledged"
+                in {
+                    "Acknowledged",
+                    "Information Received",
+                    "Information received",
+                }
             ),
             None,
         )

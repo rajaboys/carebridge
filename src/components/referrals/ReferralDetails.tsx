@@ -109,6 +109,11 @@ export function ReferralDetails({
 
   const task = referral?.tasks[0];
   const workflow = task?.business_status ?? "";
+  const normalizedWorkflow = workflow.toLowerCase();
+  const triageReady = [
+    "acknowledged",
+    "information received",
+  ].includes(normalizedWorkflow);
   const appointments = mergeReferralAppointments(
     linkedAppointments,
     sessionAppointments,
@@ -268,7 +273,7 @@ export function ReferralDetails({
             <article className="panel action-panel">
               <div className="panel-heading"><div><h2>Workflow actions</h2><p>Actions available for the current Task state</p></div></div>
               {workflow === "Awaiting acknowledgement" && <button className="button button-primary full-button" disabled={busy} onClick={() => void perform(() => referralService.acknowledge(referralId), "Referral acknowledged.")}>Acknowledge referral</button>}
-              {workflow === "Acknowledged" && (
+              {triageReady && (
                 <div className="action-form">
                   <label className="field"><span>Triage reason</span><textarea rows={2} minLength={3} maxLength={500} value={triageReason} onChange={(event) => setTriageReason(event.target.value)} placeholder="Document the triage decision" /></label>
                   <button className="button button-primary full-button" disabled={busy} onClick={() => void submitTriage("accepted")}>Accept referral</button>
@@ -301,7 +306,8 @@ export function ReferralDetails({
                   <button className="button button-primary full-button" disabled={busy}>{busy ? "Scheduling…" : "Schedule appointment"}</button>
                 </form>
               )}
-              {!["Awaiting acknowledgement", "Acknowledged", "Awaiting information", "Accepted"].includes(workflow) && (
+              {!triageReady
+                && !["Awaiting acknowledgement", "Awaiting information", "Accepted"].includes(workflow) && (
                 <p className="muted-copy">No workflow action is currently available for this Task state.</p>
               )}
               {feedback && <div className="success-message" role="status">{feedback}</div>}
